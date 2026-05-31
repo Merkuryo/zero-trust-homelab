@@ -1,0 +1,112 @@
+version: "3.9"
+
+services:
+  vault:
+    image: hashicorp/vault:1.15.4
+    container_name: vault
+    ports:
+      - "8200:8200"
+    environment:
+      VAULT_DEV_ROOT_TOKEN_ID: "root-dev-token"
+      VAULT_DEV_LISTEN_ADDRESS: "0.0.0.0:8200"
+      VAULT_ADDR: "http://0.0.0.0:8200"
+    cap_add:
+      - IPC_LOCK
+    healthcheck:
+      test: ["CMD", "vault", "status"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - zero-trust
+
+  step-ca:
+    image: smallstep/step-ca:0.25.2
+    container_name: step-ca
+    ports:
+      - "9000:9000"
+    volumes:
+      - step-ca-data:/home/step
+    environment:
+      DOCKER_STEPCA_INIT_NAME: "Homelab CA"
+      DOCKER_STEPCA_INIT_DNS_NAMES: "step-ca,localhost,ca.homelab.local"
+      DOCKER_STEPCA_INIT_REMOTE_MANAGEMENT: "true"
+      DOCKER_STEPCA_INIT_PROVISIONER_NAME: "admin"
+    healthcheck:
+      test: ["CMD", "step", "ca", "health", "--ca-url", "https://localhost:9000"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+    networks:
+      - zero-trust
+
+  nginx-mtls:
+    image: nginx:1.25-alpine
+    container_name: nginx-mtls
+    ports:
+      - "8443:8443"
+    volumes:
+      - ./mtls/nginx-mtls.conf:/etc/nginx/nginx.conf:ro
+      - mtls-certs:/etc/nginx/certs:ro
+    depends_on:
+      service-a:
+        condition: service_healthy
+    networks:
+      - zero-trust
+
+  service-a:
+    build:
+      context: ./services/service-a
+    container_name: service-a
+    environment:
+      SERVICE_NAME: service-a
+      SERVICE_PORT: "8001"
+      CA_CERT_PATH: /certs/ca.crt
+      CLIENT_CERT_PATH: /certs/service-a.crt
+      CLIENT_KEY_PATH: /certs/service-a.key
+      SERVICE_B_URL: "https://service-b:8002"
+      VAULT_ADDR: "http://vault:8200"
+      VAULT_TOKEN: "root-dev-token"
+    volumes:
+      - mtls-certs:/certs:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - zero-trust
+
+  service-b:
+    build:
+      context: ./services/service-b
+    container_name: service-b
+    environment:
+      SERVICE_NAME: service-b
+      SERVICE_PORT: "8002"
+      CA_CERT_PATH: /certs/ca.crt
+      SERVER_CERT_PATH: /certs/service-b.crt
+      SERVER_KEY_PATH: /certs/service-b.key
+      VAULT_ADDR: "http://vault:8200"
+      VAULT_TOKEN: "root-dev-token"
+    volumes:
+      - mtls-certs:/certs:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8002/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - zero-trust
+
+networks:
+  zero-trust:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.20.0.0/24
+
+volumes:
+  step-ca-data:
+  mtls-certs:
+    driver: local

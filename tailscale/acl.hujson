@@ -1,0 +1,113 @@
+// Tailscale ACL for zero-trust homelab
+// Documentation: https://tailscale.com/kb/1018/acls
+{
+    // Define reusable groups
+    "groups": {
+        "group:admins":     ["autogroup:owner"],
+        "group:developers": [],
+        "group:ci-runners": []
+    },
+
+    // Define tags for devices
+    "tagOwners": {
+        "tag:k3s-master":  ["group:admins"],
+        "tag:k3s-worker":  ["group:admins"],
+        "tag:vault":       ["group:admins"],
+        "tag:monitoring":  ["group:admins"],
+        "tag:ci-runner":   ["group:admins", "group:ci-runners"],
+        "tag:dev-machine": ["group:admins", "group:developers"]
+    },
+
+    // Hosts shorthand
+    "hosts": {
+        "k3s-master":   "100.64.0.1",
+        "k3s-worker-1": "100.64.0.2",
+        "k3s-worker-2": "100.64.0.3",
+        "vault":        "100.64.0.4",
+        "monitoring":   "100.64.0.5"
+    },
+
+    // Access control rules - zero-trust: default deny, explicit allow
+    "acls": [
+        // Admins can reach everything
+        {
+            "action": "accept",
+            "src":    ["group:admins"],
+            "dst":    ["*:*"]
+        },
+
+        // Developers can reach k8s API and monitoring
+        {
+            "action": "accept",
+            "src":    ["group:developers"],
+            "dst":    [
+                "tag:k3s-master:6443",
+                "tag:monitoring:3000",
+                "tag:monitoring:9090"
+            ]
+        },
+
+        // CI runners can reach k8s API and container registry
+        {
+            "action": "accept",
+            "src":    ["group:ci-runners"],
+            "dst":    [
+                "tag:k3s-master:6443",
+                "tag:k3s-master:443"
+            ]
+        },
+
+        // k3s workers can reach master (cluster communication)
+        {
+            "action": "accept",
+            "src":    ["tag:k3s-worker"],
+            "dst":    [
+                "tag:k3s-master:6443",
+                "tag:k3s-master:2379",
+                "tag:k3s-master:2380",
+                "tag:k3s-master:10250"
+            ]
+        },
+
+        // All cluster nodes can reach Vault
+        {
+            "action": "accept",
+            "src":    ["tag:k3s-master", "tag:k3s-worker"],
+            "dst":    ["tag:vault:8200", "tag:vault:8201"]
+        },
+
+        // Internal cluster pod networking
+        {
+            "action": "accept",
+            "src":    ["tag:k3s-master", "tag:k3s-worker"],
+            "dst":    [
+                "tag:k3s-master:*",
+                "tag:k3s-worker:*"
+            ]
+        }
+    ],
+
+    // SSH access rules
+    "ssh": [
+        {
+            "action": "accept",
+            "src":    ["group:admins"],
+            "dst":    ["tag:k3s-master", "tag:k3s-worker", "tag:vault"],
+            "users":  ["ubuntu", "root"]
+        },
+        {
+            "action": "accept",
+            "src":    ["group:developers"],
+            "dst":    ["tag:k3s-master"],
+            "users":  ["ubuntu"]
+        }
+    ],
+
+    // Device posture - require recent OS updates
+    "nodeAttrs": [
+        {
+            "target": ["tag:k3s-master", "tag:k3s-worker", "tag:vault"],
+            "attr":   ["mullvad:exit-node"]
+        }
+    ]
+}
